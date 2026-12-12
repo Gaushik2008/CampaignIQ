@@ -1,5 +1,5 @@
 import re
-from performance import limits, money
+from performance import fixed_options, limits, money
 
 
 def shared(r):
@@ -24,6 +24,15 @@ def priority(m):
 def allocate(e, ms, excluded=()):
     r = e["request"]
     left = money(r["budget_usd"])
+    options = fixed_options(e)
+    if options:
+        feasible = [o for o in options if o["eligible"] and
+                    all((x["scope_id"],x["ad_id"]) not in excluded for x in o["lines"])]
+        if not feasible:
+            return [], float(left)
+        best = max(feasible,key=lambda o:(o["outcomes"],-o["cost"]))
+        return [dict(scope=dict(scope_id=x["scope_id"]), ad_variant_id=x["ad_id"],
+                     allocation_usd=x["allocation_usd"]) for x in best["lines"]], float(left-best["cost"])
     room = {s["scope_id"]: money(s["max_spend_usd"]) if s["max_spend_usd"] is not None else left
             for s in e["scopes"] if s["eligible"]}
     linked, pool = shared(r)

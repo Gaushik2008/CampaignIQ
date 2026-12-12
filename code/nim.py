@@ -61,9 +61,10 @@ class Client:
         self.events = []
 
     def record(self, **event):
-        self.events.append(event)
+        encoded = compact(event)
+        self.events.append(json.loads(encoded))
         with self.path.open("a", encoding="utf8") as f:
-            f.write(compact(event)+"\n")
+            f.write(encoded+"\n")
 
     def ask(self, prompt, fields, image=None, check=None):
         if image:

@@ -5,7 +5,7 @@ from comparisons import comparisons, feasibility
 from creative import inspect
 from evidence import retrieve
 from nim import compact
-from performance import limits, metrics
+from performance import diagnostics, limits, metrics
 
 
 def require(condition, message):
@@ -54,7 +54,7 @@ def solve(r, client):
     ms = tool(client, route["tool"], metrics, e)
     tests = tool(client, "comparisons", comparisons, e)
     visual = tool(client, "inspect", inspect, e, route["inspect"], client)
-    context += "\nComputed evidence "+compact(dict(metrics=ms, completed=tests, observations=visual))
+    context += "\nComputed evidence "+compact(dict(metrics=ms, completed=tests, observations=visual, diagnostics=tool(client, "diagnostics", diagnostics, e)))
     pairs = {(m["scope"]["scope_id"],m["ad_variant_id"]) for m in ms}
     refs = sources(e)
     def check_plan(x):
