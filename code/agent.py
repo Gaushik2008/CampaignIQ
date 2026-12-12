@@ -17,7 +17,7 @@ def sources(e):
     r = e["request"]
     refs = {r["case_id"]:r["question"], r["campaign_id"]:e["brief"].splitlines()[0]}
     refs.update({k:f'{v["ad_copy"]} | CTA {v["cta"]}' for k,v in e["ads"].items()})
-    for table, key in (("scopes","scope_id"), ("deliveries","delivery_id"), ("ad_limits","limit_id"),
+    for table, key in (("scopes","scope_id"), ("peer_scopes","scope_id"), ("deliveries","delivery_id"), ("ad_limits","limit_id"),
                        ("outcome_reports","report_id"), ("secondary_reports","report_id"),
                        ("video_segment_metrics","segment_report_id"), ("ab_tests","comparison_id")):
         for row in e[table]:

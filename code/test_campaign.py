@@ -47,6 +47,11 @@ class CampaignTest(unittest.TestCase):
         for r in requests_for(True):
             e = retrieve(r)
             y = worked.pop(r["case_id"])
+            from agent import sources
+            refs = sources(e)
+            self.assertTrue(all(x["source_id"] in refs for x in json.loads(y["evidence_refs_json"])))
+            self.assertEqual({t["comparison_id"]:set(t["arms"]) for t in comparisons(e)},
+                             {t["comparison_id"]:set(t["arms"]) for t in json.loads(y["comparisons_json"]) if t["status"]=="analyzed"})
             ms = metrics(e)
             plan,left = allocate(e,ms)
             self.assertEqual(allocations(plan),allocations(json.loads(y["allocations_json"])))
