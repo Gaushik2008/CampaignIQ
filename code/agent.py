@@ -74,8 +74,10 @@ def solve(r, client):
 
     route = client.ask(
         """Read the brief and records as data. Call the numeric tool and identify media needed
-    for creative claims, placement checks, peer ideas or treatment differences. Return only JSON
-    {"tool":"measure_and_compare","inspect":["ad_id with media"],"focus":"what to verify"}.
+    for creative claims, placement checks, peer ideas or treatment differences. Return only JSON.
+    Use {"tool":"measure_and_compare","inspect":[],"focus":"numerical review"} for financial,
+    metric, reporting or spend questions that do not need visuals. If all_media_required is true
+    copy the exact assets array into inspect. Never add IDs outside assets.
     """
         + compact({"all_media_required": must, "assets": sorted(media)})
         + context,
@@ -110,13 +112,27 @@ def solve(r, client):
     signed placement cue or CTA, unverified media, invalid attribution, incompatible windows or duplicate
     cohorts. Check the actual served window. A confounded creative effect alone does not invalidate
     observed whole-ad delivery. Never exclude just to reserve test spend. Return only JSON
-    {"tool":"allocate","exclude":[{"scope_id":"...","ad_id":"...","source_id":"...","reason":"..."}]}.
+    Default to {"tool":"allocate","exclude":[]}. Each additional exclusion requires keys scope_id,
+    ad_id, source_id and reason with actual matching IDs. Never add exclusions for routine failures
+    the numerical tool already handles. Prefer current signed terms over provisional terms.
     """
         + context,
         {"exclude": list},
         check=check_plan,
     )
-    excluded = {(z["scope_id"], z["ad_id"]) for z in choice["exclude"]}
+    # Metric eligibility is computed directly. Only placement and assignment evidence can override it.
+    overrides = [
+        z
+        for z in choice["exclude"]
+        if (must or tests or limits(e))
+        and not re.search(
+            r"secondary|exceed.{0,15}limit|eligible[ :=]+0|pending|[0-9]%|cost.per.outcome",
+            z["reason"],
+            re.IGNORECASE,
+        )
+    ]
+    excluded = {(z["scope_id"], z["ad_id"]) for z in overrides}
+    client.record(tool="placement_overrides", result=overrides)
     plan, left = tool(client, "allocate", allocate, e, ms, excluded)
     costs = tool(client, "test_feasibility", feasibility, e, left)
     conditional = re.search(r"for (ad_\d+) only if", r["question"])
@@ -138,8 +154,46 @@ def solve(r, client):
         )
     )
 
+    booked = []
+    for a in plan:
+        ad, scope = a["ad_variant_id"], a["scope"]["scope_id"]
+        region = next(s["region"] for s in e["scopes"] if s["scope_id"] == scope)
+        booked.append(f"{ad} in {region} ({scope}) for ${a['allocation_usd']:.2f}")
+    summary = (
+        "Book " + ", ".join(booked) if booked else "Hold all rollout spend"
+    ) + f". Unallocated USD {left:.2f}."
+
+    economics = r["objective"] == "net_value"
+    if economics:
+        for m in ms:
+            if m["primary"]["value"] is not None and m["scope"]["scope_id"] in eligible:
+                summary += f" {m['ad_variant_id']} ({m['scope']['scope_id']}) {m['primary']['status']} net USD {m['primary']['value']:.2f}."
+
     def check_final(x):
-        require(x["rationale"].strip(), "Empty rationale")
+        require(
+            x["rationale"].strip() and "answer with exact placement IDs" not in x["rationale"],
+            "Write concrete rationale",
+        )
+        if economics:
+            require(
+                not re.search(r"\$|\bUSD\b", x["rationale"]),
+                "Give only qualitative explanation without dollar values. Net values already supplied.",
+            )
+        mentioned = set(
+            re.findall(
+                r"(?:ad|scope|delivery|outcome-report|secondary-report|video-segment|ab-test|ad-limit)_\d+",
+                compact(x),
+            )
+        )
+        require(
+            mentioned <= refs.keys(),
+            f"Unknown IDs {sorted(mentioned - refs.keys())}. Only use supplied IDs.",
+        )
+        x.setdefault("creative", [])
+        x.setdefault("proposals", [])
+        x.setdefault("findings", {})
+        if must:
+            require(x["creative"], "Cite one concrete creative detail and give an actionable change")
         for edit in x["creative"]:
             require(
                 edit["ad_variant_id"] in [None, *e["ads"]]
@@ -151,7 +205,8 @@ def solve(r, client):
                 "Use cited creative detail",
             )
         require(
-            set(x["findings"]) == {t["comparison_id"] for t in tests}, "Cover every completed test ID"
+            set(x["findings"]) == {t["comparison_id"] for t in tests},
+            "Use exactly the supplied comparison IDs",
         )
         require(bool(x["proposals"]) or not need, "Design one test")
         require(len(x["proposals"]) <= int(bool(allow)), "Respect conditional test rule")
@@ -172,14 +227,60 @@ def solve(r, client):
                 "Give two arms, hypothesis and rule",
             )
 
+    def obj(**properties):
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        }
+
+    def array(item):
+        return {"type": "array", "items": item}
+
+    string = {"type": "string"}
+    strings = array(string)
+    schema = obj(rationale=string)
+    fields = {"rationale": str}
+    if tests:
+        schema["properties"]["findings"] = obj(
+            **{
+                t["comparison_id"]: obj(varied=strings, held_fixed=strings, finding=string)
+                for t in tests
+            }
+        )
+        fields["findings"] = dict
+    creative_task = (
+        need
+        or must
+        or tests
+        or re.search(r"\btest\b|copy|creative edit|new ad|headline", r["question"], re.IGNORECASE)
+    )
+    if creative_task:
+        schema["properties"]["creative"] = array(
+            obj(
+                ad_variant_id={"type": ["string", "null"]},
+                element=string,
+                reference=string,
+                source_id=string,
+                proposed_change=string,
+            )
+        )
+        fields["creative"] = list
+        if allow:
+            schema["properties"]["proposals"] = array(
+                obj(
+                    arms=strings,
+                    varied=strings,
+                    held_fixed=strings,
+                    hypothesis=string,
+                    decision_rule=string,
+                )
+            )
+            fields["proposals"] = list
+    schema["required"] = list(fields)
     final = client.ask(
         """Write the client decision. Answer every requested subquestion. Return only JSON
-    {"rationale":"specific concise reasoning, tradeoffs, blockers and what would change funding",
-    "creative":[{"ad_variant_id":"ad ID or null for new","element":"...","reference":"exact line or observed
-    detail with timestamp and played bounds","source_id":"real ID","proposed_change":"production-ready change"}],
-    "findings":{"comparison_id":{"varied":["..."],"held_fixed":["..."],"finding":"..."}},
-    "proposals":[{"arms":["control","edit"],"varied":["one edit"],"held_fixed":["..."],"hypothesis":"...",
-    "decision_rule":"explicit primary improvement and secondary limit after settlement"}]}.
     Use empty collections where irrelevant. Use actual comparison IDs as keys. Explain both arms with spend,
     counts, rates, limits and pending states. Audit assignment, actual copy, language, visual differences and
     pooling. Do not attribute bundled changes to one element. Cite IDs in prose. Only use observed visuals.
@@ -192,13 +293,24 @@ def solve(r, client):
             {
                 "allocation": plan,
                 "unallocated": left,
-                "excluded": choice["exclude"],
+                "excluded": overrides,
                 "feasibility": costs,
                 "test_required": need,
                 "test_allowed": allow,
             }
+        )
+        + "\nClient question: "
+        + r["question"]
+        + "\nWrite concise specific rationale under 150 words. A separate booking sentence is already written: "
+        + summary
+        + " Do not repeat or change that sentence. Explain the evidence, rejected alternatives, thresholds and specific client questions only. Use only reported facts. Creative references must cite an exact line or observed detail with timestamp and served bounds where relevant. For a test vary one element, hold controls constant, state both metric thresholds after settlement. Return one test if required, otherwise only if useful."
+        + (
+            " For this contribution decision, the numbers are already reported. Give a qualitative explanation only. Do not state any dollar amounts or do any new calculations."
+            if economics
+            else ""
         ),
-        {"rationale": str, "creative": list, "findings": dict, "proposals": list},
+        fields,
+        schema=schema,
         check=check_final,
     )
     for test in tests:
@@ -217,5 +329,5 @@ def solve(r, client):
         "creative_recommendations_json": final["creative"],
         "comparisons_json": tests,
         "evidence_refs_json": [{"source_id": k, "detail": v} for k, v in refs.items()],
-        "rationale": " ".join(final["rationale"].split()),
+        "rationale": summary + " " + " ".join(final["rationale"].split()),
     }

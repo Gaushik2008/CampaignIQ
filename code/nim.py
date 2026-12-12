@@ -69,14 +69,14 @@ class Client:
         with self.path.open("a", encoding="utf8") as f:
             f.write(encoded + "\n")
 
-    def ask(self, prompt, fields, image=None, check=None):
+    def ask(self, prompt, fields, image=None, check=None, schema=None):
         if image:
             with MEDIA_LOCK:
-                return self._ask(prompt, fields, image, check)
-        return self._ask(prompt, fields, None, check)
+                return self._ask(prompt, fields, image, check, schema)
+        return self._ask(prompt, fields, None, check, schema)
 
-    def _ask(self, prompt, fields, image, check):
-        model = self.models[int(bool(image))]
+    def _ask(self, prompt, fields, image, check, schema):
+        model = self.models[int(bool(image) or schema is not None)]
         content = (
             prompt
             if not image
@@ -89,9 +89,16 @@ class Client:
             "model": model,
             "messages": [{"role": "user", "content": content}],
             "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False},
             "max_tokens": 1600 if image else 5500,
             "stream": False,
         }
+        if schema:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "decision", "strict": True, "schema": schema},
+            }
+            body["max_tokens"] = 2200
         digest = hashlib.sha256(compact(body).encode()).hexdigest()
         file = self.cache / (digest + ".json")
         for attempt in range(5):
@@ -134,6 +141,8 @@ class Client:
             try:
                 raw = (event["output"] or "").strip().removeprefix("```json").removesuffix("```")
                 result = json.loads(raw)
+                if image and isinstance(result, list) and result:
+                    result = {"observation": "\n".join(item["observation"] for item in result)}
                 if not isinstance(result, dict) or any(
                     not isinstance(result.get(k), t) for k, t in fields.items()
                 ):

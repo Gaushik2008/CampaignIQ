@@ -188,3 +188,47 @@ class CampaignTest(unittest.TestCase):
             row["evidence_refs_json"].pop()
             with self.assertRaises(ValueError):
                 audit(r, row, trace)
+
+    def test_vision_preserves_frame_observations(self):
+        with (
+            TemporaryDirectory() as folder,
+            patch("nim.ROOT", Path(folder)),
+            patch("nim.throttle"),
+            patch.dict("os.environ", NVIDIA_API_KEY="test"),
+            patch("nim.requests.post") as post,
+        ):
+            response = [{"observation": "frame one"}, {"observation": "frame two"}]
+            post.return_value.json.return_value = {
+                "choices": [{"message": {"content": json.dumps(response)}}]
+            }
+            client = Client(("text", "vision"), "test", "local")
+            result = client.ask("inspect", {"observation": str}, image="test")
+            self.assertEqual(result["observation"], "frame one\nframe two")
+            self.assertEqual(client.events[0]["model"], "vision")
+            self.assertNotIn("Authorization", client.path.read_text())
+
+    def test_checkpoint_usage_once(self):
+        from evaluation.main import usage
+
+        with (
+            TemporaryDirectory() as folder,
+            patch("evaluation.main.HERE", Path(folder)),
+            patch.dict("os.environ", NIM_USD_PER_MILLION="{}"),
+        ):
+            response = {
+                "model": "unit",
+                "call_id": "one",
+                "usage": {"prompt_tokens": 4, "completion_tokens": 3},
+            }
+            usage(
+                [
+                    {"events": [response], "transport_errors": [{"error": 429}]},
+                    {"events": [response], "prior_responses": [dict(response, call_id="retry")]},
+                ],
+                2,
+            )
+            report = (Path(folder) / "usage_report.md").read_text()
+            self.assertIn("Overall calls 2", report)
+            self.assertIn("8 input, 6 output, 14 total", report)
+            self.assertIn("Failed transport attempts 1", report)
+            self.assertIn("cost unavailable", report)

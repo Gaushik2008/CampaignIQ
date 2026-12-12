@@ -8,7 +8,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s code -v
 ```
 
-Set NVIDIA_API_KEY in the environment or the ignored repository .env file. The template code/.env.example shows optional model IDs, requests per minute and worker count. Choose an instruction model that accepts JSON requests and a vision model that accepts image_url data URLs. Both IDs must be present in NVIDIA's live catalog. Defaults are catalog candidates. The API must accept the selected models for your account. Each case sends request text, brief, scoped records and selected visual evidence to NVIDIA.
+Set NVIDIA_API_KEY in the environment or the ignored repository .env file. The template code/.env.example shows optional model IDs, requests per minute and worker count. Choose an instruction model that accepts JSON requests and a vision model that accepts image_url data URLs and JSON Schema structured output. The vision model also writes the final client explanation. Both IDs must be present in NVIDIA's live catalog. Both defaults responded successfully during the live benchmark. The API must accept the selected models for your account. Each case sends request text, brief, scoped records and selected visual evidence to NVIDIA.
 
 Run the sample and scored pipelines with the following commands.
 
@@ -29,7 +29,7 @@ The evaluator reads the emitted CSV, source records and traces. It recomputes hi
 
 ## Reproduction and usage
 
-The client uses temperature zero. Provider routing and revisions can still change answers. Rerun the same command after interruption. Content hashes reuse successful prompts and image analyses under .cache/scored or .cache/sample. Move the corresponding cache aside to force fresh calls. Each trace records the final execution with cache flags. Local JSONL journals also retain attempts. Use fresh caches for a measured full run. A case uses four language calls plus selected vision requests before retries. The report counts unique model response IDs including validation retries. Failed attempts and earlier interrupted runs can incur additional charges. Missing token counts are unavailable. Set NIM_USD_PER_MILLION to a JSON object mapping each exact model ID to an array of input and output prices per million tokens when verified account rates are available. Otherwise cost is reported as unavailable.
+The client uses temperature zero. Provider routing and revisions can still change answers. Rerun the same command after interruption. Content hashes reuse successful prompts and image analyses under .cache/scored or .cache/sample. Move the corresponding cache aside to force fresh calls. Each trace records the final execution with cache flags. Local JSONL journals also retain attempts. Use fresh caches for a measured full run. A case uses four language calls plus selected vision requests before retries. The report counts unique model response IDs including validation retries. The scored journals preserve prior validation responses and transport failures across retries. Calls interrupted before the provider returned usage may incur additional charges. Missing token counts are unavailable. Set NIM_USD_PER_MILLION to a JSON object mapping each exact model ID to an array of input and output prices per million tokens when verified account rates are available. Otherwise cost is reported as unavailable.
 
 ## Packaging
 

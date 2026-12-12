@@ -229,6 +229,10 @@ def audit(r, row, trace):
         (x["scope_id"], x["ad_id"])
         for x in json.loads(decisions[0].strip().removeprefix("```json").removesuffix("```"))["exclude"]
     }
+    if "placement_overrides" in tools:
+        applied = {(z["scope_id"], z["ad_id"]) for z in tools["placement_overrides"]}
+        verify(applied <= exclusions, "unknown exclusion")
+        exclusions = applied
     verify(allocate(e, ms, exclusions) == (plans, left), "objective or ranking mismatch")
     refs = sources(e)
     cited = {x["source_id"]: x["detail"] for x in row["evidence_refs_json"]}
@@ -290,9 +294,8 @@ def usage(traces, count):
     calls = {}
     failed = 0
     for trace in traces:
-        for event in trace["events"]:
-            if "error" in event:
-                failed += 1
+        failed += len(trace.get("transport_errors", [x for x in trace["events"] if "error" in x]))
+        for event in trace.get("prior_responses", []) + trace["events"]:
             if "call_id" in event:
                 calls[event["call_id"]] = event
     lines = [
