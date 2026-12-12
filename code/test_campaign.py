@@ -232,3 +232,10 @@ class CampaignTest(unittest.TestCase):
             self.assertIn("8 input, 6 output, 14 total", report)
             self.assertIn("Failed transport attempts 1", report)
             self.assertIn("cost unavailable", report)
+
+    def test_money_mentions(self):
+        from agent import dollar_amounts
+
+        allowed = dollar_amounts("Book for $125.00. Unallocated USD 0.00. Confirmed net USD 4819.36.")
+        self.assertTrue(dollar_amounts("Use $125, net USD 4,819.36") <= allowed)
+        self.assertFalse(dollar_amounts("Forecast $2,750") <= allowed)

@@ -13,6 +13,7 @@ from evidence import ROOT
 BASE = "https://integrate.api.nvidia.com/v1"
 LOCK = threading.Lock()
 NEXT = 0.0
+BACKOFF = 0.0
 MEDIA_LOCK = threading.Lock()
 
 
@@ -49,10 +50,18 @@ def config():
 
 
 def throttle():
-    global NEXT
+    global NEXT, BACKOFF
     with LOCK:
         time.sleep(max(0, NEXT - time.monotonic()))
-        NEXT = time.monotonic() + 60 / max(1, int(os.getenv("NIM_RPM", "30")))
+        NEXT = time.monotonic() + 60 / max(1, int(os.getenv("NIM_RPM", "30"))) + BACKOFF
+        BACKOFF = max(0.0, BACKOFF - 0.01)
+
+
+def slow_down(delay):
+    global NEXT, BACKOFF
+    with LOCK:
+        NEXT = max(NEXT, time.monotonic() + delay)
+        BACKOFF = min(3.0, BACKOFF + 0.4)
 
 
 class Client:
@@ -124,7 +133,10 @@ class Client:
                     if res.status_code not in (408, 429, 500, 502, 503, 504):
                         res.raise_for_status()
                     retry = res.headers.get("Retry-After", "")
-                    time.sleep(int(retry) if retry.isdigit() else 2**attempt)
+                    delay = int(retry) if retry.isdigit() else 2**attempt
+                    if res.status_code == 429:
+                        slow_down(delay)
+                    time.sleep(delay)
                     continue
                 payload = res.json()
                 event = {
@@ -155,6 +167,13 @@ class Client:
             except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
                 if hit:
                     file.unlink(missing_ok=True)
+                if schema and "proposals" in schema["properties"]:
+                    proposals = schema["properties"]["proposals"]
+                    proposals.update(maxItems=1)
+                    props = proposals["items"]["properties"]
+                    props["arms"] = {**props["arms"], "minItems": 2, "maxItems": 2}
+                    for field in ("varied", "held_fixed"):
+                        props[field] = {**props[field], "minItems": 1}
                 body["messages"].append(
                     {"role": "user", "content": "Return valid JSON only. Correct: " + str(exc)[:200]}
                 )

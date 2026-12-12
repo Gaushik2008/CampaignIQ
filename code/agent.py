@@ -38,6 +38,13 @@ def tool(client, name, fn, *args):
     return result
 
 
+def dollar_amounts(text):
+    return {
+        float(v.replace(",", ""))
+        for v in re.findall(r"(?:\$|\bUSD\s*)\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)", text)
+    }
+
+
 def solve(r, client):
     start = client.ask(
         """Interpret the marketing request. Return only JSON
@@ -68,8 +75,13 @@ def solve(r, client):
     )
 
     def validate_route(x):
+        x["inspect"] = [item.get("ad_id") if isinstance(item, dict) else item for item in x["inspect"]]
+        require(
+            all(isinstance(item, str) for item in x["inspect"]),
+            f"inspect must be a list of strings from {sorted(media)}",
+        )
         require(set(x["inspect"]) <= media, "Use only catalog ad IDs with media")
-        require(not must or media <= set(x["inspect"]), "Inspect every supplied asset for this decision")
+        require(not must or media <= set(x["inspect"]), f"Set inspect exactly to {sorted(media)}")
         require(x["tool"] == "measure_and_compare", "Call measure_and_compare")
 
     route = client.ask(
@@ -106,6 +118,46 @@ def solve(r, client):
                 "Exclusions need real scope, ad, source and reason",
             )
 
+    def obj(**properties):
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        }
+
+    def array(item):
+        return {"type": "array", "items": item}
+
+    string = {"type": "string"}
+    strings = array(string)
+    clearance = re.search(
+        r"placement approval requires|rollout-ready|actual art|artwork|approved context|inventory note",
+        r["question"],
+        re.IGNORECASE,
+    ) or any(
+        re.search(
+            r"trafficking handoff|artwork|signed for|must show|must be visible",
+            l["reason"],
+            re.IGNORECASE,
+        )
+        for l in limits(e).values()
+    )
+    check_schema = None
+    instruction = ""
+    if clearance:
+        check_schema = obj(
+            tool=string,
+            exclude=array(obj(scope_id=string, ad_id=string, source_id=string, reason=string)),
+        )
+        instruction = (
+            "\nCompare each eligible creative against the LIVE placement requirements. Exclude every mismatching or unverified treatment even if cheaper. Use the observed scene or copy and CTA, not the planned test label. Use the newest signed handoff. State only creative mismatch reasons. Eligible pairs: "
+            + compact(sorted(pair for pair in pairs if pair[0] in eligible))
+            + " Current terms: "
+            + compact(list(limits(e).values()))
+            + " Client: "
+            + r["question"]
+        )
     choice = client.ask(
         """Call allocate. The tool automatically enforces outcome, quality, spend, eligibility,
     shared caps, minimum evidence and signed economics. Exclude any other unsupported lines, e.g. wrong
@@ -116,8 +168,10 @@ def solve(r, client):
     ad_id, source_id and reason with actual matching IDs. Never add exclusions for routine failures
     the numerical tool already handles. Prefer current signed terms over provisional terms.
     """
-        + context,
+        + context
+        + instruction,
         {"exclude": list},
+        schema=check_schema,
         check=check_plan,
     )
     # Metric eligibility is computed directly. Only placement and assignment evidence can override it.
@@ -170,13 +224,16 @@ def solve(r, client):
                 summary += f" {m['ad_variant_id']} ({m['scope']['scope_id']}) {m['primary']['status']} net USD {m['primary']['value']:.2f}."
 
     def check_final(x):
+        # Some endpoints emit extra keys even with strict schemas. Only consume requested fields.
+        for key in set(x) - fields.keys():
+            del x[key]
         require(
             x["rationale"].strip() and "answer with exact placement IDs" not in x["rationale"],
             "Write concrete rationale",
         )
         if economics:
             require(
-                not re.search(r"\$|\bUSD\b", x["rationale"]),
+                dollar_amounts(x["rationale"]) <= dollar_amounts(summary),
                 "Give only qualitative explanation without dollar values. Net values already supplied.",
             )
         mentioned = set(
@@ -209,11 +266,17 @@ def solve(r, client):
             "Use exactly the supplied comparison IDs",
         )
         require(bool(x["proposals"]) or not need, "Design one test")
-        require(len(x["proposals"]) <= int(bool(allow)), "Respect conditional test rule")
+        require(
+            len(x["proposals"]) <= int(bool(allow)),
+            "Use just ONE proposal with both arms together. Put no rollout or monitoring items into proposals."
+            if allow
+            else "Omit proposals",
+        )
         for obj in [*x["findings"].values(), *x["proposals"]]:
             for k in ("held_fixed", "varied"):
                 require(
-                    isinstance(obj[k], list) and obj[k] and all(isinstance(v, str) for v in obj[k]), k
+                    isinstance(obj[k], list) and obj[k] and all(isinstance(v, str) for v in obj[k]),
+                    f"Supply at least one specific {k} element in every comparison",
                 )
         for obj in x["findings"].values():
             require(isinstance(obj["finding"], str) and obj["finding"], "Explain comparison")
@@ -227,19 +290,6 @@ def solve(r, client):
                 "Give two arms, hypothesis and rule",
             )
 
-    def obj(**properties):
-        return {
-            "type": "object",
-            "properties": properties,
-            "required": list(properties),
-            "additionalProperties": False,
-        }
-
-    def array(item):
-        return {"type": "array", "items": item}
-
-    string = {"type": "string"}
-    strings = array(string)
     schema = obj(rationale=string)
     fields = {"rationale": str}
     if tests:
