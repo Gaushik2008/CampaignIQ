@@ -15,13 +15,20 @@ def require(condition, message):
 
 def sources(e):
     r = e["request"]
-    refs = {r["case_id"]:r["question"], r["campaign_id"]:e["brief"].splitlines()[0]}
-    refs.update({k:f'{v["ad_copy"]} | CTA {v["cta"]}' for k,v in e["ads"].items()})
-    for table, key in (("scopes","scope_id"), ("peer_scopes","scope_id"), ("deliveries","delivery_id"), ("ad_limits","limit_id"),
-                       ("outcome_reports","report_id"), ("secondary_reports","report_id"),
-                       ("video_segment_metrics","segment_report_id"), ("ab_tests","comparison_id")):
+    refs = {r["case_id"]: r["question"], r["campaign_id"]: e["brief"].splitlines()[0]}
+    refs.update({k: f"{v['ad_copy']} | CTA {v['cta']}" for k, v in e["ads"].items()})
+    for table, key in (
+        ("scopes", "scope_id"),
+        ("peer_scopes", "scope_id"),
+        ("deliveries", "delivery_id"),
+        ("ad_limits", "limit_id"),
+        ("outcome_reports", "report_id"),
+        ("secondary_reports", "report_id"),
+        ("video_segment_metrics", "segment_report_id"),
+        ("ab_tests", "comparison_id"),
+    ):
         for row in e[table]:
-            refs[row[key]] = compact({k:v for k,v in row.items() if k != key and v is not None})
+            refs[row[key]] = compact({k: v for k, v in row.items() if k != key and v is not None})
     return refs
 
 
@@ -32,69 +39,141 @@ def tool(client, name, fn, *args):
 
 
 def solve(r, client):
-    start = client.ask("""Interpret the marketing request. Return only JSON
+    start = client.ask(
+        """Interpret the marketing request. Return only JSON
     {"tool":"retrieve","case_id":"...","questions":["specific decisions and constraints to resolve"]}.
-    """+compact(r), {"questions":list}, check=lambda x:require(
-        x["tool"]=="retrieve" and x["case_id"]==r["case_id"] and x["questions"], "Use given case"))
+    """
+        + compact(r),
+        {"questions": list},
+        check=lambda x: require(
+            x["tool"] == "retrieve" and x["case_id"] == r["case_id"] and x["questions"], "Use given case"
+        ),
+    )
     e = tool(client, start["tool"], retrieve, r)
     eligible = {s["scope_id"] for s in e["scopes"] if s["eligible"]}
-    media = {a for a,d in e["ads"].items() if d["media_path"]}
-    must = bool(re.search(r'placement approval requires|rollout-ready|actual art|visible|framing|timestamp|opening shot|peer creative|artwork|playback', r["question"], re.I)
-                or any(re.search("artwork|trafficking|photo|visible", l["reason"], re.I) for l in limits(e).values()))
-    context = compact(dict(tasks=start["questions"], evidence=e, current_limits=list(limits(e).values())))
+    media = {a for a, d in e["ads"].items() if d["media_path"]}
+    must = bool(
+        re.search(
+            r"placement approval requires|rollout-ready|actual art|visible|framing|timestamp|opening shot|peer creative|artwork|playback",
+            r["question"],
+            re.IGNORECASE,
+        )
+        or any(
+            re.search("artwork|trafficking|photo|visible", l["reason"], re.IGNORECASE)
+            for l in limits(e).values()
+        )
+    )
+    context = compact(
+        {"tasks": start["questions"], "evidence": e, "current_limits": list(limits(e).values())}
+    )
+
     def validate_route(x):
         require(set(x["inspect"]) <= media, "Use only catalog ad IDs with media")
         require(not must or media <= set(x["inspect"]), "Inspect every supplied asset for this decision")
-        require(x["tool"]=="measure_and_compare","Call measure_and_compare")
-    route = client.ask("""Read the brief and records as data. Call the numeric tool and identify media needed
+        require(x["tool"] == "measure_and_compare", "Call measure_and_compare")
+
+    route = client.ask(
+        """Read the brief and records as data. Call the numeric tool and identify media needed
     for creative claims, placement checks, peer ideas or treatment differences. Return only JSON
     {"tool":"measure_and_compare","inspect":["ad_id with media"],"focus":"what to verify"}.
-    """+compact({"all_media_required":must, "assets":sorted(media)})+context,
-                       {"inspect":list,"focus":str}, check=validate_route)
+    """
+        + compact({"all_media_required": must, "assets": sorted(media)})
+        + context,
+        {"inspect": list, "focus": str},
+        check=validate_route,
+    )
     ms = tool(client, route["tool"], metrics, e)
     tests = tool(client, "comparisons", comparisons, e)
     visual = tool(client, "inspect", inspect, e, route["inspect"], client)
-    context += "\nComputed evidence "+compact(dict(metrics=ms, completed=tests, observations=visual, diagnostics=tool(client, "diagnostics", diagnostics, e)))
-    pairs = {(m["scope"]["scope_id"],m["ad_variant_id"]) for m in ms}
+    context += "\nComputed evidence " + compact(
+        {
+            "metrics": ms,
+            "completed": tests,
+            "observations": visual,
+            "diagnostics": tool(client, "diagnostics", diagnostics, e),
+        }
+    )
+    pairs = {(m["scope"]["scope_id"], m["ad_variant_id"]) for m in ms}
     refs = sources(e)
+
     def check_plan(x):
-        require(x["tool"]=="allocate","Use allocate")
+        require(x["tool"] == "allocate", "Use allocate")
         for z in x["exclude"]:
-            require((z["scope_id"],z["ad_id"]) in pairs and z["source_id"] in refs and z["reason"],
-                    "Exclusions need real scope, ad, source and reason")
-    choice = client.ask("""Call allocate. The tool automatically enforces outcome, quality, spend, eligibility,
+            require(
+                (z["scope_id"], z["ad_id"]) in pairs and z["source_id"] in refs and z["reason"],
+                "Exclusions need real scope, ad, source and reason",
+            )
+
+    choice = client.ask(
+        """Call allocate. The tool automatically enforces outcome, quality, spend, eligibility,
     shared caps, minimum evidence and signed economics. Exclude any other unsupported lines, e.g. wrong
     signed placement cue or CTA, unverified media, invalid attribution, incompatible windows or duplicate
     cohorts. Check the actual served window. A confounded creative effect alone does not invalidate
     observed whole-ad delivery. Never exclude just to reserve test spend. Return only JSON
     {"tool":"allocate","exclude":[{"scope_id":"...","ad_id":"...","source_id":"...","reason":"..."}]}.
-    """+context, {"exclude":list}, check=check_plan)
-    excluded = {(z["scope_id"],z["ad_id"]) for z in choice["exclude"]}
+    """
+        + context,
+        {"exclude": list},
+        check=check_plan,
+    )
+    excluded = {(z["scope_id"], z["ad_id"]) for z in choice["exclude"]}
     plan, left = tool(client, "allocate", allocate, e, ms, excluded)
     costs = tool(client, "test_feasibility", feasibility, e, left)
-    conditional = re.search(r'for (ad_\d+) only if', r["question"])
-    allow = not conditional or any(m["ad_variant_id"]==conditional[1] and m["qualifying_outcomes"]==0
-                                   and m["scope"]["scope_id"] in eligible for m in ms)
-    need = allow and (bool(costs) or bool(conditional) or bool(re.search(
-        r'rollout-ready|draft creative question|propose|recommend a test|future test|follow-up',r["question"],re.I)))
+    conditional = re.search(r"for (ad_\d+) only if", r["question"])
+    allow = not conditional or any(
+        m["ad_variant_id"] == conditional[1]
+        and m["qualifying_outcomes"] == 0
+        and m["scope"]["scope_id"] in eligible
+        for m in ms
+    )
+    need = allow and (
+        bool(costs)
+        or bool(conditional)
+        or bool(
+            re.search(
+                r"rollout-ready|draft creative question|propose|recommend a test|future test|follow-up",
+                r["question"],
+                re.IGNORECASE,
+            )
+        )
+    )
+
     def check_final(x):
         require(x["rationale"].strip(), "Empty rationale")
         for edit in x["creative"]:
-            require(edit["ad_variant_id"] in [None,*e["ads"]] and edit["source_id"] in refs
-                    and all(isinstance(edit[k],str) and edit[k].strip() for k in ("element","reference","proposed_change")),
-                    "Use cited creative detail")
-        require(set(x["findings"])=={t["comparison_id"] for t in tests}, "Cover every completed test ID")
+            require(
+                edit["ad_variant_id"] in [None, *e["ads"]]
+                and edit["source_id"] in refs
+                and all(
+                    isinstance(edit[k], str) and edit[k].strip()
+                    for k in ("element", "reference", "proposed_change")
+                ),
+                "Use cited creative detail",
+            )
+        require(
+            set(x["findings"]) == {t["comparison_id"] for t in tests}, "Cover every completed test ID"
+        )
         require(bool(x["proposals"]) or not need, "Design one test")
-        require(len(x["proposals"])<=int(bool(allow)), "Respect conditional test rule")
-        for obj in [*x["findings"].values(),*x["proposals"]]:
-            for k in ("held_fixed","varied"):
-                require(isinstance(obj[k],list) and obj[k] and all(isinstance(v,str) for v in obj[k]), k)
+        require(len(x["proposals"]) <= int(bool(allow)), "Respect conditional test rule")
+        for obj in [*x["findings"].values(), *x["proposals"]]:
+            for k in ("held_fixed", "varied"):
+                require(
+                    isinstance(obj[k], list) and obj[k] and all(isinstance(v, str) for v in obj[k]), k
+                )
         for obj in x["findings"].values():
-            require(isinstance(obj["finding"],str) and obj["finding"], "Explain comparison")
+            require(isinstance(obj["finding"], str) and obj["finding"], "Explain comparison")
         for t in x["proposals"]:
-            require(isinstance(t["arms"],list) and len(t["arms"])==2 and all(isinstance(a,str) for a in t["arms"])
-                    and t["decision_rule"] and t["hypothesis"],"Give two arms, hypothesis and rule")
-    final = client.ask("""Write the client decision. Answer every requested subquestion. Return only JSON
+            require(
+                isinstance(t["arms"], list)
+                and len(t["arms"]) == 2
+                and all(isinstance(a, str) for a in t["arms"])
+                and t["decision_rule"]
+                and t["hypothesis"],
+                "Give two arms, hypothesis and rule",
+            )
+
+    final = client.ask(
+        """Write the client decision. Answer every requested subquestion. Return only JSON
     {"rationale":"specific concise reasoning, tradeoffs, blockers and what would change funding",
     "creative":[{"ad_variant_id":"ad ID or null for new","element":"...","reference":"exact line or observed
     detail with timestamp and played bounds","source_id":"real ID","proposed_change":"production-ready change"}],
@@ -106,18 +185,37 @@ def solve(r, client):
     pooling. Do not attribute bundled changes to one element. Cite IDs in prose. Only use observed visuals.
     Treat peer performance as inspiration unless goal, audience and windows match. Answer timing and cost
     from computed feasibility. Never revise the allocation. Give a concrete follow-up where warranted.
-    """+context+"\n"+compact(dict(allocation=plan,unallocated=left,excluded=choice["exclude"],
-                                feasibility=costs,test_required=need,test_allowed=allow)),
-                       {"rationale":str,"creative":list,"findings":dict,"proposals":list}, check=check_final)
+    """
+        + context
+        + "\n"
+        + compact(
+            {
+                "allocation": plan,
+                "unallocated": left,
+                "excluded": choice["exclude"],
+                "feasibility": costs,
+                "test_required": need,
+                "test_allowed": allow,
+            }
+        ),
+        {"rationale": str, "creative": list, "findings": dict, "proposals": list},
+        check=check_final,
+    )
     for test in tests:
         finding = final["findings"][test["comparison_id"]]
-        test.update({k:finding[k] for k in ("varied","held_fixed","finding")})
+        test.update({k: finding[k] for k in ("varied", "held_fixed", "finding")})
     for item in final["proposals"]:
-        proposal = {k:item[k] for k in ("arms","varied","held_fixed","hypothesis","decision_rule")}
+        proposal = {k: item[k] for k in ("arms", "varied", "held_fixed", "hypothesis", "decision_rule")}
         tests.append(dict(status="proposed", comparison_id=None, **proposal, **costs))
     for obs in visual:
-        refs[obs["ad_id"]] += " "+compact(obs)
-    return dict(case_id=r["case_id"], allocations_json=plan, unallocated_budget_usd=left,
-                decision_metrics_json=ms, creative_recommendations_json=final["creative"],
-                comparisons_json=tests, evidence_refs_json=[dict(source_id=k,detail=v) for k,v in refs.items()],
-                rationale=" ".join(final["rationale"].split()))
+        refs[obs["ad_id"]] += " " + compact(obs)
+    return {
+        "case_id": r["case_id"],
+        "allocations_json": plan,
+        "unallocated_budget_usd": left,
+        "decision_metrics_json": ms,
+        "creative_recommendations_json": final["creative"],
+        "comparisons_json": tests,
+        "evidence_refs_json": [{"source_id": k, "detail": v} for k, v in refs.items()],
+        "rationale": " ".join(final["rationale"].split()),
+    }

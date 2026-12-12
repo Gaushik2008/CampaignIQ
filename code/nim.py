@@ -1,12 +1,13 @@
 """NIM JSON client. Cache only completed responses, never HTTP headers."""
+
 import hashlib
 import json
 import os
 import threading
 import time
+from uuid import uuid4
 
 import requests
-
 from evidence import ROOT
 
 BASE = "https://integrate.api.nvidia.com/v1"
@@ -35,9 +36,11 @@ def config():
                 os.environ.setdefault(key, value.strip().strip("'\""))
     if not os.getenv("NVIDIA_API_KEY"):
         raise RuntimeError("NVIDIA_API_KEY missing. No inference performed.")
-    models = (os.getenv("NIM_TEXT", "nvidia/nemotron-3.5-lightning-30b-a3b"),
-              os.getenv("NIM_VISION", "nvidia/nemotron-3.5-super-vl-120b-a12b"))
-    response = requests.get(BASE+"/models", timeout=25)
+    models = (
+        os.getenv("NIM_TEXT", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        os.getenv("NIM_VISION", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    )
+    response = requests.get(BASE + "/models", timeout=25)
     response.raise_for_status()
     available = {m["id"] for m in response.json()["data"]}
     if not set(models) <= available:
@@ -48,15 +51,15 @@ def config():
 def throttle():
     global NEXT
     with LOCK:
-        time.sleep(max(0, NEXT-time.monotonic()))
-        NEXT = time.monotonic()+60/max(1,int(os.getenv("NIM_RPM","30")))
+        time.sleep(max(0, NEXT - time.monotonic()))
+        NEXT = time.monotonic() + 60 / max(1, int(os.getenv("NIM_RPM", "30")))
 
 
 class Client:
     def __init__(self, models, run, case):
         self.models = models
         self.cache = ROOT / ".cache" / run
-        self.path = self.cache / (case+".jsonl")
+        self.path = self.cache / (case + ".jsonl")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.events = []
 
@@ -64,7 +67,7 @@ class Client:
         encoded = compact(event)
         self.events.append(json.loads(encoded))
         with self.path.open("a", encoding="utf8") as f:
-            f.write(encoded+"\n")
+            f.write(encoded + "\n")
 
     def ask(self, prompt, fields, image=None, check=None):
         if image:
@@ -74,12 +77,23 @@ class Client:
 
     def _ask(self, prompt, fields, image, check):
         model = self.models[int(bool(image))]
-        content = prompt if not image else [dict(type="text", text=prompt),
-            dict(type="image_url", image_url=dict(url="data:image/jpeg;base64,"+image))]
-        body = dict(model=model, messages=[dict(role="user", content=content)],
-                    temperature=0, max_tokens=1600 if image else 5500, stream=False)
+        content = (
+            prompt
+            if not image
+            else [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}},
+            ]
+        )
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0,
+            "max_tokens": 1600 if image else 5500,
+            "stream": False,
+        }
         digest = hashlib.sha256(compact(body).encode()).hexdigest()
-        file = self.cache / (digest+".json")
+        file = self.cache / (digest + ".json")
         for attempt in range(5):
             hit = file.exists()
             if hit:
@@ -88,35 +102,51 @@ class Client:
                 throttle()
                 start = time.monotonic()
                 try:
-                    res = requests.post(BASE+"/chat/completions", json=body, timeout=(10,150),
-                                        headers={"Authorization":"Bearer "+os.environ["NVIDIA_API_KEY"]})
+                    res = requests.post(
+                        BASE + "/chat/completions",
+                        json=body,
+                        timeout=(10, 150),
+                        headers={"Authorization": "Bearer " + os.environ["NVIDIA_API_KEY"]},
+                    )
                 except requests.RequestException as exc:
-                    self.record(model=model,error=type(exc).__name__,digest=digest)
+                    self.record(model=model, error=type(exc).__name__, digest=digest)
                     time.sleep(2**attempt)
                     continue
                 if not res.ok:
-                    self.record(model=model,error=res.status_code,digest=digest)
-                    if res.status_code not in (408,429,500,502,503,504):
+                    self.record(model=model, error=res.status_code, digest=digest)
+                    if res.status_code not in (408, 429, 500, 502, 503, 504):
                         res.raise_for_status()
-                    retry = res.headers.get("Retry-After","")
+                    retry = res.headers.get("Retry-After", "")
                     time.sleep(int(retry) if retry.isdigit() else 2**attempt)
                     continue
                 payload = res.json()
-                event = dict(model=model, digest=digest, prompt=prompt, seconds=round(time.monotonic()-start,3),
-                             usage=payload.get("usage"), output=payload["choices"][0]["message"]["content"])
+                event = {
+                    "call_id": uuid4().hex,
+                    "corrections": body["messages"][1:],
+                    "model": model,
+                    "digest": digest,
+                    "prompt": prompt,
+                    "seconds": round(time.monotonic() - start, 3),
+                    "usage": payload.get("usage"),
+                    "output": payload["choices"][0]["message"]["content"],
+                }
             self.record(**event, cached=hit)
             try:
                 raw = (event["output"] or "").strip().removeprefix("```json").removesuffix("```")
                 result = json.loads(raw)
-                if not isinstance(result, dict) or any(not isinstance(result.get(k), t) for k,t in fields.items()):
+                if not isinstance(result, dict) or any(
+                    not isinstance(result.get(k), t) for k, t in fields.items()
+                ):
                     raise ValueError("Wrong JSON shape")
                 if check:
                     check(result)
                 if not hit:
-                    save(file,event)
+                    save(file, event)
                 return result
             except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
                 if hit:
                     file.unlink(missing_ok=True)
-                body["messages"].append(dict(role="user", content="Return valid JSON only. Correct: "+str(exc)[:200]))
-        raise RuntimeError("NIM retries exhausted for "+model)
+                body["messages"].append(
+                    {"role": "user", "content": "Return valid JSON only. Correct: " + str(exc)[:200]}
+                )
+        raise RuntimeError("NIM retries exhausted for " + model)

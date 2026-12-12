@@ -20,3 +20,10 @@ log.txt
 traces/
 .cache/
 .DS_Store
+
+# Challenge run outputs
+/agent-trace/
+/submission-stage/
+/output.tmp
+/code/evaluation/evaluation.md
+/code/evaluation/usage_report.md
