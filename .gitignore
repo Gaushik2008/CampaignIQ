@@ -1,0 +1,22 @@
+# Official challenge corpus (kept local)
+dataset/
+data/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+output.csv
+code.zip
+chat_transcript.zip
+agent-trace.zip
+log.txt
+traces/
+.cache/
+.DS_Store
