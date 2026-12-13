@@ -123,9 +123,10 @@ class Client:
             body["max_tokens"] = 2200
         digest = hashlib.sha256(compact(body).encode()).hexdigest()
         file = self.cache / (digest + ".json")
-        # Preserve completed tool decisions when moving new calls to the larger model.
-        if not image and not schema and not file.exists() and model == self.models[1]:
-            previous = dict(body, model="nvidia/nemotron-3.5-lightning-30b-a3b")
+        # Recover completed tool calls across the two NIM models used in this run.
+        alternates = {"nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-super-vl-120b-a12b"}
+        if not image and not schema and not file.exists() and model in alternates:
+            previous = dict(body, model=next(iter(alternates - {model})))
             old = self.cache / (hashlib.sha256(compact(previous).encode()).hexdigest() + ".json")
             if old.exists():
                 file = old
