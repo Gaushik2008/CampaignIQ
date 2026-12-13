@@ -8,6 +8,12 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s code -v
 ```
 
+### Reproduce the submitted CSV offline
+
+From the extracted archive, run `.venv/bin/python code/main.py --replay`. This recalculates each plan using the supplied inputs and genuine model responses in the scored traces. The client matches the prompt, settings and media by request hash. Replay makes no API calls and leaves traces and response journals unchanged. It fails on missing responses or a changed plan. Evaluation and usage reports cover the original scored run.
+
+### Live inference
+
 Set NVIDIA_API_KEY in the environment or the ignored repository .env file. The template code/.env.example shows optional model IDs, requests per minute and worker count. Choose an instruction model that accepts JSON requests and a vision model that accepts image_url data URLs and JSON Schema structured output. The vision model also writes the final client explanation. Both IDs must be present in NVIDIA's live catalog. The live run began with nvidia/nemotron-3.5-lightning-30b-a3b for tool calls and nvidia/nemotron-3.5-super-vl-120b-a12b for vision and final decisions. After recurring throttling on Lightning, requests used Super VL for both roles. The remaining tool calls were split back onto Lightning when Super VL also throttled. Matching tool checkpoints retain their original model and measured usage across these two configurations. The current default uses Super VL for both roles. The API must accept the selected models for your account. Each case sends request text, brief, scoped records and selected visual evidence to NVIDIA.
 
 Run the sample and scored pipelines with the following commands.

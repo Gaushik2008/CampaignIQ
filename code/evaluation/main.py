@@ -291,9 +291,12 @@ def audit(r, row, trace):
 
 def usage(traces, count):
     calls = {}
-    failed = 0
+    failures = Counter()
     for trace in traces:
-        failed += len(trace.get("transport_errors", [x for x in trace["events"] if "error" in x]))
+        failures.update(
+            str(x["error"])
+            for x in trace.get("transport_errors", [x for x in trace["events"] if "error" in x])
+        )
         for event in trace.get("prior_responses", []) + trace["events"]:
             if "call_id" in event:
                 calls[event["call_id"]] = event
@@ -301,7 +304,9 @@ def usage(traces, count):
         "# NVIDIA NIM usage",
         "",
         f"{count} requests. Unique model responses including validation retries and reused checkpoints.",
-        f"Failed transport attempts {failed}. Missing usage or rates are unavailable.",
+        f"Failed transport attempts {sum(failures.values())}. "
+        + ", ".join(f"{key} ({n})" for key, n in sorted(failures.items())),
+        "Counts exclude sample traffic and connectivity probes. Interrupted calls without provider usage cannot be priced.",
         "",
     ]
     rates = json.loads(os.getenv("NIM_USD_PER_MILLION", "{}"))

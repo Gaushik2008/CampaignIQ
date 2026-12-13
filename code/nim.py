@@ -78,7 +78,8 @@ def slow_down(delay):
 
 
 class Client:
-    def __init__(self, models, run, case):
+    def __init__(self, models, run, case, replay=None):
+        self.replay = replay
         self.models = models
         self.cache = ROOT / ".cache" / run
         self.path = self.cache / (case + ".jsonl")
@@ -86,6 +87,8 @@ class Client:
         self.events = []
 
     def record(self, **event):
+        if self.replay is not None:
+            return
         encoded = compact(event)
         self.events.append(json.loads(encoded))
         with self.path.open("a", encoding="utf8") as f:
@@ -121,6 +124,12 @@ class Client:
                 "json_schema": {"name": "decision", "strict": True, "schema": schema},
             }
             body["max_tokens"] = 2200
+        if self.replay is not None:
+            for recorded_model in self.replay:
+                digest = hashlib.sha256(compact(dict(body, model=recorded_model)).encode()).hexdigest()
+                if digest in self.replay[recorded_model]:
+                    return parse_response(self.replay[recorded_model][digest], fields, image, check)
+            raise ValueError("No matching recorded response for this request")
         digest = hashlib.sha256(compact(body).encode()).hexdigest()
         file = self.cache / (digest + ".json")
         # Recover completed tool calls across the two NIM models used in this run.
@@ -171,15 +180,7 @@ class Client:
                 }
             self.record(**event, cached=hit)
             try:
-                result = decode_reply(event["output"])
-                if image and isinstance(result, list) and result:
-                    result = {"observation": "\n".join(item["observation"] for item in result)}
-                if not isinstance(result, dict) or any(
-                    not isinstance(result.get(k), t) for k, t in fields.items()
-                ):
-                    raise ValueError("Wrong JSON shape")
-                if check:
-                    check(result)
+                result = parse_response(event["output"], fields, image, check)
                 if not hit:
                     save(file, event)
                 return result
@@ -197,3 +198,14 @@ class Client:
                     {"role": "user", "content": "Return valid JSON only. Correct: " + str(exc)[:200]}
                 )
         raise RuntimeError("NIM retries exhausted for " + model)
+
+
+def parse_response(output, fields, image, check):
+    result = decode_reply(output)
+    if image and isinstance(result, list) and result:
+        result = {"observation": "\n".join(item["observation"] for item in result)}
+    if not isinstance(result, dict) or any(not isinstance(result.get(k), t) for k, t in fields.items()):
+        raise ValueError("Wrong JSON shape")
+    if check:
+        check(result)
+    return result

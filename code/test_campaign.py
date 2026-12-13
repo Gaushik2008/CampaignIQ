@@ -261,3 +261,33 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(decode_reply('{"a":1}\n\n{"a":1}'), {"a": 1})
         with self.assertRaises(ValueError):
             decode_reply('{"a":1}\n{"a":2}')
+
+    def test_offline_replay_requires_matching_request(self):
+        with (
+            TemporaryDirectory() as folder,
+            patch("nim.ROOT", Path(folder)),
+            patch("nim.throttle"),
+            patch.dict("os.environ", NVIDIA_API_KEY="test"),
+            patch("nim.requests.post") as post,
+        ):
+            post.return_value.json.return_value = {"choices": [{"message": {"content": '{"ok":true}'}}]}
+            client = Client(("test", "vision"), "test", "local")
+            client.ask("original", {"ok": bool})
+            event = client.events[0]
+            saved = {"test": {event["digest"]: event["output"]}}
+            replay = Client(("", ""), "test", "replay", replay=saved)
+            self.assertTrue(replay.ask("original", {"ok": bool})["ok"])
+            with self.assertRaises(ValueError):
+                replay.ask("changed", {"ok": bool})
+            self.assertFalse(replay.path.exists())
+            post.assert_called_once()
+
+    def test_linked_dataset(self):
+        with TemporaryDirectory() as folder:
+            linked = Path(folder) / "dataset"
+            linked.symlink_to(DATA, target_is_directory=True)
+            asset = next((DATA / "media").rglob("*.jpg"))
+            with patch("evidence.DATA", linked):
+                self.assertEqual(media(asset.relative_to(DATA)), asset.resolve())
+                with self.assertRaises(ValueError):
+                    media("output.csv")

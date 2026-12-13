@@ -11,8 +11,8 @@ from evidence import DATA, ROOT, requests_for
 from nim import Client, compact, config, save
 
 
-def run(sample=False):
-    models = config()
+def run(sample=False, replay=False):
+    models = ("", "") if replay else config()
     name = "sample" if sample else "scored"
     target = ROOT / ".cache/sample.csv" if sample else ROOT / "output.csv"
     traces = ROOT / (".cache/sample-traces" if sample else "code/traces")
@@ -20,6 +20,16 @@ def run(sample=False):
     columns = (DATA / "output.csv").read_text(encoding="utf-8-sig").strip().split(",")
 
     def one(r):
+        if replay:
+            trace = json.loads((traces / (r["case_id"] + ".json")).read_text())
+            responses = {}
+            for event in trace["events"]:
+                if "call_id" in event:
+                    responses.setdefault(event["model"], {})[event["digest"]] = event["output"]
+            result = solve(r, Client(models, name, r["case_id"], replay=responses))
+            if result != trace["result"]:
+                raise ValueError("Recomputed plan differs from saved run")
+            return serialize(result)
         client = Client(models, name, r["case_id"])
         result = solve(r, client)
         # Preserve transport retries and replaced generations across checkpoint recovery.
@@ -43,6 +53,9 @@ def run(sample=False):
                 "transport_errors": failures,
             },
         )
+        return serialize(result)
+
+    def serialize(result):
         return {k: compact(v) if k.endswith("_json") else v for k, v in result.items()}
 
     failures = []
@@ -78,4 +91,7 @@ def run(sample=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--sample", action="store_true")
-    run(parser.parse_args().sample)
+    parser.add_argument(
+        "--replay", action="store_true", help="Run offline from measured model responses"
+    )
+    run(**vars(parser.parse_args()))

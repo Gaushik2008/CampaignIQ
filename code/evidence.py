@@ -97,6 +97,6 @@ def latest(rows, *keys):
 
 def media(name):
     path = (DATA / name).resolve()
-    if not path.is_relative_to(DATA / "media") or not path.is_file():
+    if not path.is_relative_to(DATA.resolve() / "media") or not path.is_file():
         raise ValueError("Invalid local asset")
     return path
