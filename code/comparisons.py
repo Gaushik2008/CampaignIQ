@@ -107,3 +107,21 @@ def feasibility(e, balance):
         ),
     )
     return dict(**best, options=slots)
+
+
+def proposed_test(item, costs):
+    """Give prospective variants stable client-facing names. Recorded arm IDs stay untouched."""
+    arms = item["arms"]
+    if len(set(arms)) != 2 or any(not arm.strip() or arm.startswith(("/", ".")) for arm in arms):
+        element = ", ".join(item["varied"])
+        arms = [f"A — current {element}", f"B — revised {element}"]
+    return dict(
+        status="proposed",
+        comparison_id=None,
+        arms=arms,
+        varied=item["varied"],
+        held_fixed=item["held_fixed"],
+        hypothesis=item["hypothesis"],
+        decision_rule=item["decision_rule"],
+        **costs,
+    )

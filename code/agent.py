@@ -1,7 +1,7 @@
 import re
 
 from allocate import allocate
-from comparisons import comparisons, feasibility
+from comparisons import comparisons, feasibility, proposed_test
 from creative import inspect
 from evidence import retrieve
 from nim import compact
@@ -80,7 +80,8 @@ def solve(r, client):
             all(isinstance(item, str) for item in x["inspect"]),
             f"inspect must be a list of strings from {sorted(media)}",
         )
-        require(set(x["inspect"]) <= media, "Use only catalog ad IDs with media")
+        require(set(x["inspect"]) <= e["ads"].keys(), f"Use only supplied media IDs {sorted(media)}")
+        x["inspect"] = [ad for ad in x["inspect"] if ad in media]
         require(not must or media <= set(x["inspect"]), f"Set inspect exactly to {sorted(media)}")
         require(x["tool"] == "measure_and_compare", "Call measure_and_compare")
 
@@ -115,7 +116,7 @@ def solve(r, client):
         for z in x["exclude"]:
             require(
                 (z["scope_id"], z["ad_id"]) in pairs and z["source_id"] in refs and z["reason"],
-                "Exclusions need real scope, ad, source and reason",
+                f"Use ad_id itself as source_id for copy exclusions. Compare the exact requirement, not proposed tests. Valid ads: {compact({k: v['ad_copy'] for k, v in e['ads'].items()})}",
             )
 
     def obj(**properties):
@@ -233,7 +234,12 @@ def solve(r, client):
         )
         if economics:
             require(
-                dollar_amounts(x["rationale"]) <= dollar_amounts(summary),
+                dollar_amounts(x["rationale"])
+                <= (
+                    dollar_amounts(summary)
+                    | dollar_amounts(r["question"])
+                    | {m["unit_after_credit_usd"] for m in ms if "unit_after_credit_usd" in m}
+                ),
                 "Give only qualitative explanation without dollar values. Net values already supplied.",
             )
         mentioned = set(
@@ -367,8 +373,7 @@ def solve(r, client):
         finding = final["findings"][test["comparison_id"]]
         test.update({k: finding[k] for k in ("varied", "held_fixed", "finding")})
     for item in final["proposals"]:
-        proposal = {k: item[k] for k in ("arms", "varied", "held_fixed", "hypothesis", "decision_rule")}
-        tests.append(dict(status="proposed", comparison_id=None, **proposal, **costs))
+        tests.append(tool(client, "proposed_test", proposed_test, item, costs))
     for obs in visual:
         refs[obs["ad_id"]] += " " + compact(obs)
     return {

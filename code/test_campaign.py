@@ -239,3 +239,25 @@ class CampaignTest(unittest.TestCase):
         allowed = dollar_amounts("Book for $125.00. Unallocated USD 0.00. Confirmed net USD 4819.36.")
         self.assertTrue(dollar_amounts("Use $125, net USD 4,819.36") <= allowed)
         self.assertFalse(dollar_amounts("Forecast $2,750") <= allowed)
+
+    def test_proposed_test_names(self):
+        from comparisons import proposed_test
+
+        design = {
+            "arms": [".", "."],
+            "varied": ["opening shot"],
+            "held_fixed": ["CTA"],
+            "hypothesis": "improves completion",
+            "decision_rule": "require lower cost",
+        }
+        proposal = proposed_test(design, {})
+        self.assertEqual(len(set(proposal["arms"])), 2)
+        self.assertIn("opening shot", proposal["arms"][1])
+        self.assertIsNone(proposal["comparison_id"])
+
+    def test_duplicate_model_replies(self):
+        from nim import decode_reply
+
+        self.assertEqual(decode_reply('{"a":1}\n\n{"a":1}'), {"a": 1})
+        with self.assertRaises(ValueError):
+            decode_reply('{"a":1}\n{"a":2}')

@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE.parent))
 from agent import sources
 from comparisons import feasibility
 from evidence import DATA, ROOT, requests_for, retrieve
-from nim import compact
+from nim import compact, decode_reply
 
 
 def verify(ok, reason):
@@ -225,10 +225,7 @@ def audit(r, row, trace):
         if x.get("prompt", "").startswith("Call allocate.") and x.get("output")
     ][-1:]
     verify(decisions, "no allocation decision")
-    exclusions = {
-        (x["scope_id"], x["ad_id"])
-        for x in json.loads(decisions[0].strip().removeprefix("```json").removesuffix("```"))["exclude"]
-    }
+    exclusions = {(x["scope_id"], x["ad_id"]) for x in decode_reply(decisions[0])["exclude"]}
     if "placement_overrides" in tools:
         applied = {(z["scope_id"], z["ad_id"]) for z in tools["placement_overrides"]}
         verify(applied <= exclusions, "unknown exclusion")
@@ -280,7 +277,9 @@ def audit(r, row, trace):
             verify(
                 t["status"] == "proposed"
                 and t["comparison_id"] is None
-                and len(t["arms"]) == 2
+                and len(t["arms"]) == len(set(t["arms"])) == 2
+                and all(arm.strip() and not arm.startswith(("/", ".")) for arm in t["arms"])
+                and t == tools["proposed_test"]
                 and t["decision_rule"]
                 and t["hypothesis"]
                 and all(t[k] == v for k, v in costs.items()),

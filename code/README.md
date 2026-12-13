@@ -8,7 +8,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s code -v
 ```
 
-Set NVIDIA_API_KEY in the environment or the ignored repository .env file. The template code/.env.example shows optional model IDs, requests per minute and worker count. Choose an instruction model that accepts JSON requests and a vision model that accepts image_url data URLs and JSON Schema structured output. The vision model also writes the final client explanation. Both IDs must be present in NVIDIA's live catalog. Both defaults responded successfully during the live benchmark. The API must accept the selected models for your account. Each case sends request text, brief, scoped records and selected visual evidence to NVIDIA.
+Set NVIDIA_API_KEY in the environment or the ignored repository .env file. The template code/.env.example shows optional model IDs, requests per minute and worker count. Choose an instruction model that accepts JSON requests and a vision model that accepts image_url data URLs and JSON Schema structured output. The vision model also writes the final client explanation. Both IDs must be present in NVIDIA's live catalog. The live run began with nvidia/nemotron-3.5-lightning-30b-a3b for tool calls and nvidia/nemotron-3.5-super-vl-120b-a12b for vision and final decisions. After recurring throttling on Lightning, new requests used Super VL for both roles. This is the current default. When both roles use the same model, matching Lightning checkpoints from this run can still be reused. The API must accept the selected models for your account. Each case sends request text, brief, scoped records and selected visual evidence to NVIDIA.
 
 Run the sample and scored pipelines with the following commands.
 

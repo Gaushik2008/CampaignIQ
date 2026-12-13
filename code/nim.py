@@ -21,6 +21,19 @@ def compact(x):
     return json.dumps(x, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def decode_reply(text):
+    raw = (text or "").strip().removeprefix("```json").removesuffix("```").strip()
+    # NIM occasionally repeats the same tool call. Reject any differing second action.
+    decoder = json.JSONDecoder()
+    obj, end = decoder.raw_decode(raw)
+    while raw[end:].strip():
+        raw = raw[end:].strip()
+        other, end = decoder.raw_decode(raw)
+        if other != obj:
+            raise ValueError("Return exactly one unambiguous JSON object")
+    return obj
+
+
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
@@ -38,7 +51,7 @@ def config():
     if not os.getenv("NVIDIA_API_KEY"):
         raise RuntimeError("NVIDIA_API_KEY missing. No inference performed.")
     models = (
-        os.getenv("NIM_TEXT", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        os.getenv("NIM_TEXT", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         os.getenv("NIM_VISION", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     )
     response = requests.get(BASE + "/models", timeout=25)
@@ -110,6 +123,12 @@ class Client:
             body["max_tokens"] = 2200
         digest = hashlib.sha256(compact(body).encode()).hexdigest()
         file = self.cache / (digest + ".json")
+        # Preserve completed tool decisions when moving new calls to the larger model.
+        if not image and not schema and not file.exists() and model == self.models[1]:
+            previous = dict(body, model="nvidia/nemotron-3.5-lightning-30b-a3b")
+            old = self.cache / (hashlib.sha256(compact(previous).encode()).hexdigest() + ".json")
+            if old.exists():
+                file = old
         for attempt in range(5):
             hit = file.exists()
             if hit:
@@ -151,8 +170,7 @@ class Client:
                 }
             self.record(**event, cached=hit)
             try:
-                raw = (event["output"] or "").strip().removeprefix("```json").removesuffix("```")
-                result = json.loads(raw)
+                result = decode_reply(event["output"])
                 if image and isinstance(result, list) and result:
                     result = {"observation": "\n".join(item["observation"] for item in result)}
                 if not isinstance(result, dict) or any(
